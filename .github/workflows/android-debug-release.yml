@@ -30,20 +30,35 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Generate temporary debug signing key
+      - name: Configure Firebase
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          keytool -genkeypair -v \
-            -keystore debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -dname "CN=Android Debug,O=Android,C=US" \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "Add the Firebase Android config as the GOOGLE_SERVICES_JSON Actions secret." >&2
+            exit 1
+          fi
+          printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+
+      - name: Restore stable debug signing key
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          DEBUG_KEYSTORE_PASSWORD: ${{ secrets.DEBUG_KEYSTORE_PASSWORD }}
+          DEBUG_KEY_ALIAS: ${{ secrets.DEBUG_KEY_ALIAS }}
+          DEBUG_KEY_PASSWORD: ${{ secrets.DEBUG_KEY_PASSWORD }}
+        run: |
+          if [ -z "$DEBUG_KEYSTORE_BASE64" ] || [ -z "$DEBUG_KEYSTORE_PASSWORD" ] || [ -z "$DEBUG_KEY_ALIAS" ] || [ -z "$DEBUG_KEY_PASSWORD" ]; then
+            echo "Add the stable debug keystore and its password, alias, and key password as repository Actions secrets." >&2
+            exit 1
+          fi
+          printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
 
       - name: Build debug APK
-        run: gradle --no-daemon assembleDebug
+        env:
+          DEBUG_KEYSTORE_PASSWORD: ${{ secrets.DEBUG_KEYSTORE_PASSWORD }}
+          DEBUG_KEY_ALIAS: ${{ secrets.DEBUG_KEY_ALIAS }}
+          DEBUG_KEY_PASSWORD: ${{ secrets.DEBUG_KEY_PASSWORD }}
+        run: gradle --no-daemon testDebugUnitTest assembleDebug
 
       - name: Publish GitHub prerelease
         env:
@@ -54,4 +69,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --title "Health-360 debug build #${GITHUB_RUN_NUMBER}" \
             --prerelease \
-            --notes "Debug APK for testing only. It is not production-signed. AI and payment integrations use placeholder credentials from .env.example and will not work until configured."
+            --notes "Debug APK for testing only; it is not production-signed. Phone verification and AI features require Firebase configuration and enabled services."

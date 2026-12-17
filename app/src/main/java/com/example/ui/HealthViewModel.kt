@@ -48,6 +48,8 @@ class HealthViewModel(private val application: Application) : AndroidViewModel(a
     // UI state loaders
     private val _isGeneratingDiet = MutableStateFlow(false)
     val isGeneratingDiet: StateFlow<Boolean> = _isGeneratingDiet.asStateFlow()
+    private val _dietPlanMessage = MutableStateFlow<String?>(null)
+    val dietPlanMessage: StateFlow<String?> = _dietPlanMessage.asStateFlow()
 
     private val _isAiThinking = MutableStateFlow(false)
     val isAiThinking: StateFlow<Boolean> = _isAiThinking.asStateFlow()
@@ -241,22 +243,19 @@ class HealthViewModel(private val application: Application) : AndroidViewModel(a
         
         viewModelScope.launch {
             _isGeneratingDiet.value = true
+            _dietPlanMessage.value = null
             try {
                 val profile = repository.getUserProfileDirect()
-                val apiMeals = GeminiService.generateIndianDietPlan(profile, dayString)
-                if (apiMeals.isNotEmpty()) {
-                    // Clear existing meals for this date
-                    repository.deleteMealsForDate(date)
-                    // Save new meals
-                    for (meal in apiMeals) {
-                        repository.insertMeal(meal.copy(date = date))
-                    }
-                } else {
-                    // Populate offline sample contingency meals if service/network fails
-                    generateFallbackMeals(date)
+                val generatedMeals = GeminiService.generateIndianDietPlan(profile, dayString)
+                repository.deleteMealsForDate(date)
+                for (meal in generatedMeals) {
+                    repository.insertMeal(meal.copy(date = date))
                 }
-            } catch (e: Exception) {
+                _dietPlanMessage.value = "AI-generated meal plan for $dayString."
+            } catch (error: Exception) {
                 generateFallbackMeals(date)
+                _dietPlanMessage.value =
+                    "${error.localizedMessage ?: "AI generation is unavailable."} Showing an offline sample plan."
             } finally {
                 _isGeneratingDiet.value = false
             }
@@ -288,21 +287,15 @@ class HealthViewModel(private val application: Application) : AndroidViewModel(a
         if (messageText.trim().isEmpty()) return
         
         viewModelScope.launch {
-            // Save user message in db
-            val userMsg = ChatMessage(sender = "user", message = messageText)
-            repository.insertChatMessage(userMsg)
-            
             _isAiThinking.value = true
             
             try {
-                val profile = repository.getUserProfileDirect()
-                
-                // Fetch recent conversational logs
                 val currentHistory = repository.chatMessages.first().takeLast(10).map {
                     Pair(it.sender, it.message)
                 }
+                repository.insertChatMessage(ChatMessage(sender = "user", message = messageText))
+                val profile = repository.getUserProfileDirect()
                 
-                // Contact Gemini Coach
                 val response = GeminiService.getHealthAdvice(messageText, currentHistory, profile)
                 
                 // Save AI response
@@ -310,7 +303,10 @@ class HealthViewModel(private val application: Application) : AndroidViewModel(a
                 repository.insertChatMessage(aiMsg)
                 
             } catch (e: Exception) {
-                val errorMsg = ChatMessage(sender = "ai", message = "Sorry, I am facing a connection issue: ${e.localizedMessage}. Please retry.")
+                val errorMsg = ChatMessage(
+                    sender = "ai",
+                    message = "I couldn't get a reply: ${e.localizedMessage ?: "Check your connection and Firebase AI setup."}"
+                )
                 repository.insertChatMessage(errorMsg)
             } finally {
                 _isAiThinking.value = false

@@ -1,139 +1,19 @@
 package com.example.data
 
 import android.util.Log
-import com.example.BuildConfig
+import com.google.firebase.Firebase
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.GenerativeBackend
+import com.google.firebase.ai.type.content
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
-import org.json.JSONObject
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 object GeminiService {
     private const val TAG = "GeminiService"
-    private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent"
+    private const val MODEL_NAME = "gemini-3.5-flash-lite"
 
-    private val okHttpClient = OkHttpClient.Builder()
-        .connectTimeout(60, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .build()
-
-    private val moshi = Moshi.Builder()
-        .add(KotlinJsonAdapterFactory())
-        .build()
-
-    /**
-     * Sends a health question to Gemini 3.5 Flash and returns the text response.
-     * Incorporates user profiles in the system instructions for a highly custom Health Coach persona.
-     */
-    suspend fun getHealthAdvice(
-        userMessage: String,
-        history: List<Pair<String, String>>, // list of sender to message (e.g. "user" or "ai")
-        profile: UserProfile?
-    ): String = withContext(Dispatchers.IO) {
-        val apiKey = BuildConfig.GEMINI_API_KEY
-        if (apiKey.isEmpty() || apiKey == "MY_GEMINI_API_KEY") {
-            return@withContext "API Key is missing! Please configure GEMINI_API_KEY in the AI Studio Secrets panel."
-        }
-
-        val url = "$BASE_URL?key=$apiKey"
-
-        val profileContext = if (profile != null) {
-            "User Profile context: Name: ${profile.name}, Age: ${profile.age}, Height: ${profile.heightCm} cm, Weight: ${profile.weightKg} kg (BMI: %.1f, Category: ${profile.bmiCategory}), Health Goal: ${profile.goal}, Activity Level: ${profile.activityLevel}."
-                .format(profile.bmi)
-        } else {
-            "User Profile: None set (default/anonymous user)."
-        }
-
-        val systemPrompt = """
-            You are 'Health360 AI Coach', a highly professional, encouraging, and knowledgeable personal wellness helper.
-            $profileContext
-            
-            Guidelines:
-            1. Provide practical, accurate, and scientifically-grounded feedback on diet, workouts, sleep, and overall wellness.
-            2. Tailor your recommendations specifically to the user's details above (like Indian vegetarian choices, goals, and BMI category).
-            3. Do not diagnose diseases or act as a primary caregiver, but offer clear, constructive lifestyle guidance.
-            4. Keep answers motivating, neat, concise, and structured with bullet points where appropriate.
-        """.trimIndent()
-
-        try {
-            // Build request JSON manually to avoid complex class hierarchies
-            val jsonBody = JSONObject()
-            
-            // System instructions
-            val systemInstruction = JSONObject()
-            val systemInstructionParts = JSONArray()
-            systemInstructionParts.put(JSONObject().put("text", systemPrompt))
-            systemInstruction.put("parts", systemInstructionParts)
-            jsonBody.put("systemInstruction", systemInstruction)
-
-            // Contents (history + current messaging)
-            val contentsArray = JSONArray()
-
-            // Map history
-            for (turn in history) {
-                val turnObj = JSONObject()
-                val role = if (turn.first == "user") "user" else "model"
-                turnObj.put("role", role)
-                val parts = JSONArray()
-                parts.put(JSONObject().put("text", turn.second))
-                turnObj.put("parts", parts)
-                contentsArray.put(turnObj)
-            }
-
-            // Current message
-            val currentTurn = JSONObject()
-            currentTurn.put("role", "user")
-            val currentParts = JSONArray()
-            currentParts.put(JSONObject().put("text", userMessage))
-            currentTurn.put("parts", currentParts)
-            contentsArray.put(currentTurn)
-
-            jsonBody.put("contents", contentsArray)
-
-            // Make request
-            val requestBody = jsonBody.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-            val request = Request.Builder()
-                .url(url)
-                .post(requestBody)
-                .build()
-
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    val errBody = response.body?.string() ?: ""
-                    Log.e(TAG, "Request failed: ${response.code}, body: $errBody")
-                    return@withContext "Unable to communicate with Health360 AI. Please check network/key permissions. Status code: ${response.code}"
-                }
-
-                val responseBody = response.body?.string() ?: return@withContext "Error: Empty response description"
-                val responseJson = JSONObject(responseBody)
-                val candidates = responseJson.optJSONArray("candidates")
-                if (candidates != null && candidates.length() > 0) {
-                    val candidate = candidates.getJSONObject(0)
-                    val content = candidate.optJSONObject("content")
-                    val parts = content?.optJSONArray("parts")
-                    if (parts != null && parts.length() > 0) {
-                        return@withContext parts.getJSONObject(0).optString("text", "No text generated.")
-                    }
-                }
-                return@withContext "No response text was generated by the AI."
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error in advice request", e)
-            return@withContext "Connection Error: ${e.localizedMessage ?: "Please try again later."}"
-        }
-    }
-
-    /**
-     * Structured Diet Plan definition for parser convenience
-     */
     data class GeminiMeal(
         val mealType: String,
         val mealName: String,
@@ -143,130 +23,120 @@ object GeminiService {
         val fatGrams: Float
     )
 
-    data class GeminiDietResponse(
-        val meals: List<GeminiMeal>
-    )
+    data class GeminiDietResponse(val meals: List<GeminiMeal>)
 
-    /**
-     * Generates a structured Indian Vegetarian Diet Plan using JSON response schema.
-     */
+    private val dietResponseAdapter = Moshi.Builder()
+        .add(KotlinJsonAdapterFactory())
+        .build()
+        .adapter(GeminiDietResponse::class.java)
+
+    /** Sends a health question through Firebase AI Logic with the user's recent chat history. */
+    suspend fun getHealthAdvice(
+        userMessage: String,
+        history: List<Pair<String, String>>,
+        profile: UserProfile?
+    ): String = withContext(Dispatchers.IO) {
+        val profileContext = if (profile != null) {
+            "User Profile context: Name: ${profile.name}, Age: ${profile.age}, Height: ${profile.heightCm} cm, Weight: ${profile.weightKg} kg (BMI: %.1f, Category: ${profile.bmiCategory}), Health Goal: ${profile.goal}, Activity Level: ${profile.activityLevel}."
+                .format(profile.bmi)
+        } else {
+            "User Profile: None set (default/anonymous user)."
+        }
+
+        val systemPrompt = """
+            You are 'Health360 AI Coach', a professional, encouraging personal wellness helper.
+            $profileContext
+
+            Give practical, scientifically grounded guidance on diet, exercise, sleep, and wellness.
+            Tailor recommendations to the profile and Indian food preferences.
+            Do not diagnose diseases or replace a healthcare professional.
+            Keep answers concise, motivating, and structured.
+        """.trimIndent()
+
+        val model = Firebase.ai(backend = GenerativeBackend.googleAI())
+            .generativeModel(
+                modelName = MODEL_NAME,
+                systemInstruction = content { text(systemPrompt) }
+            )
+        val chatHistory = history.takeLast(10).map { (sender, message) ->
+            content(if (sender == "user") "user" else "model") { text(message) }
+        }
+        val response = model.startChat(history = chatHistory).sendMessage(userMessage)
+        response.text ?: throw IllegalStateException("The AI returned an empty response.")
+    }
+
+    /** Generates and validates a five-meal Indian vegetarian plan with Firebase AI Logic. */
     suspend fun generateIndianDietPlan(
         profile: UserProfile?,
         selectedDay: String
     ): List<Meal> = withContext(Dispatchers.IO) {
-        val apiKey = BuildConfig.GEMINI_API_KEY
-        if (apiKey.isEmpty() || apiKey == "MY_GEMINI_API_KEY") {
-            Log.e(TAG, "Missing key in diet generation")
-            return@withContext emptyList()
-        }
-
-        val url = "$BASE_URL?key=$apiKey"
-
         val profileContext = if (profile != null) {
-            "User Details: Age: ${profile.age}, Height: ${profile.heightCm} cm, Weight: ${profile.weightKg} kg (BMI Category: ${profile.bmiCategory}), Goal: ${profile.goal}, Activity Level: ${profile.activityLevel}."
+            "User details: age ${profile.age}, height ${profile.heightCm} cm, weight ${profile.weightKg} kg (BMI ${profile.bmiCategory}), goal ${profile.goal}, activity ${profile.activityLevel}."
         } else {
-            "User Details: Default healthy adult."
+            "User details: healthy adult; suggest balanced portions."
         }
-
-        val promptText = """
-            Generate an Indian Vegetarian Meal Plan for $selectedDay.
+        val prompt = """
+            Create an Indian vegetarian meal plan for $selectedDay.
             $profileContext
-            Provide exactly 5 meals: 'Breakfast', 'Mid Morning', 'Lunch', 'Evening Snack', and 'Dinner'.
-            Return them in a valid JSON schema that aligns with standard calorie standards for the user's goals.
+            Return ONLY valid JSON, with this shape and no Markdown:
+            {"meals":[{"mealType":"Breakfast","mealName":"...","calories":300,"proteinGrams":10,"carbsGrams":40,"fatGrams":8}]}
+            Include exactly these five meal types once each: Breakfast, Mid Morning, Lunch, Evening Snack, Dinner.
+            Use realistic positive calories and non-negative macro values. Tailor portions and choices to the user's goal.
         """.trimIndent()
 
         try {
-            val jsonBody = JSONObject()
-            
-            // Content setup
-            val contentsArray = JSONArray()
-            val userTurn = JSONObject()
-            val userParts = JSONArray()
-            userParts.put(JSONObject().put("text", promptText))
-            userTurn.put("parts", userParts)
-            contentsArray.put(userTurn)
-            jsonBody.put("contents", contentsArray)
-
-            // Configuration for JSON schema
-            val generationConfig = JSONObject()
-            generationConfig.put("responseMimeType", "application/json")
-            
-            // Build schema
-            val responseSchema = JSONObject()
-            responseSchema.put("type", "OBJECT")
-            
-            val properties = JSONObject()
-            val mealsArray = JSONObject()
-            mealsArray.put("type", "ARRAY")
-            
-            val mealItem = JSONObject()
-            mealItem.put("type", "OBJECT")
-            
-            val itemProperties = JSONObject()
-            itemProperties.put("mealType", JSONObject().put("type", "STRING").put("description", "Breakfast, Mid Morning, Lunch, Evening Snack, Dinner"))
-            itemProperties.put("mealName", JSONObject().put("type", "STRING").put("description", "Appetizing names of Indian vegetarian dishes"))
-            itemProperties.put("calories", JSONObject().put("type", "INTEGER"))
-            itemProperties.put("proteinGrams", JSONObject().put("type", "NUMBER"))
-            itemProperties.put("carbsGrams", JSONObject().put("type", "NUMBER"))
-            itemProperties.put("fatGrams", JSONObject().put("type", "NUMBER"))
-            
-            mealItem.put("properties", itemProperties)
-            mealItem.put("required", JSONArray().put("mealType").put("mealName").put("calories").put("proteinGrams").put("carbsGrams").put("fatGrams"))
-            
-            mealsArray.put("items", mealItem)
-            properties.put("meals", mealsArray)
-            responseSchema.put("properties", properties)
-            responseSchema.put("required", JSONArray().put("meals"))
-            
-            generationConfig.put("responseSchema", responseSchema)
-            jsonBody.put("generationConfig", generationConfig)
-
-            val requestBody = jsonBody.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-            val request = Request.Builder()
-                .url(url)
-                .post(requestBody)
-                .build()
-
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    Log.e(TAG, "Diet Generation failed: ${response.code} - ${response.body?.string()}")
-                    return@withContext emptyList()
-                }
-
-                val responseStr = response.body?.string() ?: return@withContext emptyList()
-                val responseJson = JSONObject(responseStr)
-                val candidates = responseJson.optJSONArray("candidates")
-                if (candidates != null && candidates.length() > 0) {
-                    val candidate = candidates.getJSONObject(0)
-                    val content = candidate.optJSONObject("content")
-                    val parts = content?.optJSONArray("parts")
-                    if (parts != null && parts.length() > 0) {
-                        val textJson = parts.getJSONObject(0).optString("text")
-                        
-                        // Parse JSON text using Moshi
-                        val adapter = moshi.adapter(GeminiDietResponse::class.java)
-                        val parsed = adapter.fromJson(textJson)
-                        
-                        if (parsed != null) {
-                            return@withContext parsed.meals.map {
-                                Meal(
-                                    date = "", // Filled by caller
-                                    mealType = it.mealType,
-                                    mealName = it.mealName,
-                                    calories = it.calories,
-                                    proteinGrams = it.proteinGrams,
-                                    carbsGrams = it.carbsGrams,
-                                    fatGrams = it.fatGrams,
-                                    isCompleted = false
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error generating diet", e)
+            val model = Firebase.ai(backend = GenerativeBackend.googleAI())
+                .generativeModel(modelName = MODEL_NAME)
+            val response = model.generateContent(prompt)
+            val responseText = response.text
+                ?: throw IllegalStateException("The AI returned an empty meal plan.")
+            parseGeneratedMeals(responseText)
+        } catch (error: Exception) {
+            Log.e(TAG, "Error generating diet", error)
+            throw IllegalStateException(
+                "AI meal plan generation failed: ${error.localizedMessage ?: "Check Firebase AI Logic setup and network connection."}",
+                error
+            )
         }
-        return@withContext emptyList()
+    }
+
+    internal fun parseGeneratedMeals(responseText: String): List<Meal> {
+        val json = responseText.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val response = dietResponseAdapter.fromJson(json)
+            ?: throw IllegalArgumentException("The AI returned an invalid meal plan.")
+        val requiredTypes = setOf("breakfast", "mid morning", "lunch", "evening snack", "dinner")
+        val meals = response.meals
+
+        require(meals.size == requiredTypes.size) {
+            "The AI meal plan must contain exactly five meals."
+        }
+        require(meals.map { it.mealType.trim().lowercase() }.toSet() == requiredTypes) {
+            "The AI meal plan did not contain all five required meal types."
+        }
+        require(meals.all {
+            it.mealName.isNotBlank() &&
+                it.calories > 0 &&
+                it.proteinGrams >= 0f &&
+                it.carbsGrams >= 0f &&
+                it.fatGrams >= 0f
+        }) {
+            "The AI returned incomplete or invalid meal nutrition data."
+        }
+
+        return meals.map {
+            Meal(
+                date = "",
+                mealType = it.mealType.trim(),
+                mealName = it.mealName.trim(),
+                calories = it.calories,
+                proteinGrams = it.proteinGrams,
+                carbsGrams = it.carbsGrams,
+                fatGrams = it.fatGrams
+            )
+        }
     }
 }

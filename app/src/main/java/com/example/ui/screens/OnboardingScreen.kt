@@ -1,11 +1,16 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -14,11 +19,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.PhoneAuthService
 import com.example.ui.HealthViewModel
 import com.example.ui.theme.*
 
@@ -33,6 +40,13 @@ fun OnboardingScreen(
     // User response state
     var phoneNumber by remember { mutableStateOf("") }
     var otpCode by remember { mutableStateOf("") }
+    var verificationId by remember { mutableStateOf<String?>(null) }
+    var otpSent by remember { mutableStateOf(false) }
+    var otpVerified by remember { mutableStateOf(false) }
+    var isSendingOtp by remember { mutableStateOf(false) }
+    var isVerifyingOtp by remember { mutableStateOf(false) }
+    var authMessage by remember { mutableStateOf<String?>(null) }
+    var authMessageIsError by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var ageString by remember { mutableStateOf("") }
     var heightString by remember { mutableStateOf("") }
@@ -47,6 +61,7 @@ fun OnboardingScreen(
     var ageError by remember { mutableStateOf<String?>(null) }
     var heightError by remember { mutableStateOf<String?>(null) }
     var weightError by remember { mutableStateOf<String?>(null) }
+    val activity = LocalContext.current.findActivity()
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -112,11 +127,110 @@ fun OnboardingScreen(
                     when (step) {
                         1 -> MobileLoginStep(
                             phoneNumber = phoneNumber,
-                            onPhoneChange = { phoneNumber = it; phoneError = null },
+                            onPhoneChange = {
+                                phoneNumber = it
+                                phoneError = null
+                                otpCode = ""
+                                verificationId = null
+                                otpSent = false
+                                otpVerified = false
+                                authMessage = null
+                                authMessageIsError = false
+                                otpError = null
+                            },
                             phoneError = phoneError,
                             otpCode = otpCode,
-                            onOtpChange = { otpCode = it; otpError = null },
-                            otpError = otpError
+                            onOtpChange = {
+                                otpCode = it
+                                otpError = null
+                                otpVerified = false
+                                authMessage = null
+                                authMessageIsError = false
+                            },
+                            otpError = otpError,
+                            otpSent = otpSent,
+                            otpVerified = otpVerified,
+                            isSendingOtp = isSendingOtp,
+                            isVerifyingOtp = isVerifyingOtp,
+                            authMessage = authMessage,
+                            authMessageIsError = authMessageIsError,
+                            onSendOtp = {
+                                val cleanPhone = phoneNumber.trim()
+                                phoneError = if (cleanPhone.length != 10 || !cleanPhone.all { it in '0'..'9' }) {
+                                    "Please enter a valid 10-digit Indian mobile number"
+                                } else null
+
+                                if (phoneError == null) {
+                                    if (activity == null) {
+                                        authMessage = "Phone verification is unavailable on this device."
+                                        authMessageIsError = true
+                                    } else {
+                                        verificationId = null
+                                        otpSent = false
+                                        otpVerified = false
+                                        otpCode = ""
+                                        otpError = null
+                                        isSendingOtp = true
+                                        authMessage = null
+                                        authMessageIsError = false
+                                        PhoneAuthService.sendVerificationCode(
+                                            activity = activity,
+                                            phoneNumber = "+91$cleanPhone",
+                                            onCodeDispatched = { id ->
+                                                verificationId = id
+                                                otpSent = true
+                                                isSendingOtp = false
+                                                authMessage = "Verification code sent."
+                                                authMessageIsError = false
+                                            },
+                                            onVerified = {
+                                                otpVerified = true
+                                                isSendingOtp = false
+                                                isVerifyingOtp = false
+                                                authMessage = "Mobile number verified."
+                                                authMessageIsError = false
+                                            },
+                                            onFailure = { error ->
+                                                isSendingOtp = false
+                                                isVerifyingOtp = false
+                                                authMessage = error
+                                                authMessageIsError = true
+                                            }
+                                        )
+                                    }
+                                }
+                            },
+                            onVerifyOtp = {
+                                val id = verificationId
+                                val cleanOtp = otpCode.trim()
+                                otpError = if (cleanOtp.length != 6 || !cleanOtp.all { it in '0'..'9' }) {
+                                    "OTP must be exactly 6 digits"
+                                } else null
+                                if (id == null) {
+                                    authMessage = "Request a verification code first."
+                                    authMessageIsError = true
+                                } else if (otpError == null) {
+                                    isVerifyingOtp = true
+                                    authMessage = null
+                                    authMessageIsError = false
+                                    PhoneAuthService.verifyCode(
+                                        verificationId = id,
+                                        code = cleanOtp,
+                                        onVerified = {
+                                            otpVerified = true
+                                            isVerifyingOtp = false
+                                            authMessage = "Mobile number verified."
+                                            authMessageIsError = false
+                                        },
+                                        onFailure = { error ->
+                                            otpVerified = false
+                                            isVerifyingOtp = false
+                                            authMessage = error
+                                            authMessageIsError = true
+                                        }
+                                    )
+                                }
+                            }
                         )
                         2 -> WelcomeStep(
                             name = name,
@@ -169,23 +283,17 @@ fun OnboardingScreen(
                         when (step) {
                             1 -> {
                                 val cleanPhone = phoneNumber.trim()
-                                val cleanOtp = otpCode.trim()
-                                val isPhoneValid = cleanPhone.length == 10 && cleanPhone.all { it.isDigit() }
-                                val isOtpValid = cleanOtp.length == 6 && cleanOtp.all { it.isDigit() }
+                                val isPhoneValid = cleanPhone.length == 10 && cleanPhone.all { it in '0'..'9' }
                                 
                                 phoneError = if (cleanPhone.isEmpty()) {
                                     "Mobile Number is required"
                                 } else if (!isPhoneValid) {
-                                    "Please enter a valid 10-digit mobile number"
+                                    "Please enter a valid 10-digit Indian mobile number"
                                 } else null
                                 
-                                otpError = if (cleanOtp.isEmpty()) {
-                                    "OTP verification code is required"
-                                } else if (!isOtpValid) {
-                                    "OTP must be exactly 6 digits"
-                                } else null
+                                otpError = if (!otpVerified) "Verify the SMS code before continuing" else null
                                 
-                                if (phoneError == null && otpError == null) {
+                                if (phoneError == null && otpVerified) {
                                     step = 2
                                 }
                             }
@@ -278,12 +386,22 @@ fun MobileLoginStep(
     phoneError: String?,
     otpCode: String,
     onOtpChange: (String) -> Unit,
-    otpError: String?
+    otpError: String?,
+    otpSent: Boolean,
+    otpVerified: Boolean,
+    isSendingOtp: Boolean,
+    isVerifyingOtp: Boolean,
+    authMessage: String?,
+    authMessageIsError: Boolean,
+    onSendOtp: () -> Unit,
+    onVerifyOtp: () -> Unit
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
     ) {
         Icon(
             imageVector = Icons.Default.Lock,
@@ -310,41 +428,52 @@ fun MobileLoginStep(
             modifier = Modifier.padding(bottom = 16.dp)
         )
 
-        OutlinedTextField(
-            value = phoneNumber,
-            onValueChange = { input -> 
-                if (input.all { it.isDigit() } && input.length <= 10) {
-                    onPhoneChange(input)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("+91", fontWeight = FontWeight.Bold, modifier = Modifier.padding(end = 8.dp))
+            OutlinedTextField(
+                value = phoneNumber,
+                onValueChange = { input ->
+                    if (input.all { it in '0'..'9' } && input.length <= 10) {
+                        onPhoneChange(input)
+                    }
+                },
+                label = { Text("Mobile Number*") },
+                placeholder = { Text("10-digit number") },
+                isError = phoneError != null,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone
+                ),
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 4.dp)
+                    .testTag("onboarding_phone_input"),
+                shape = RoundedCornerShape(12.dp),
+                supportingText = {
+                    if (phoneError != null) {
+                        Text(text = phoneError, color = MaterialTheme.colorScheme.error)
+                    }
                 }
-            },
-            label = { Text("Mobile Number*") },
-            placeholder = { Text("Enter 10-digit number") },
-            isError = phoneError != null,
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone
-            ),
-            singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp)
-                .testTag("onboarding_phone_input"),
-            shape = RoundedCornerShape(12.dp),
-            supportingText = {
-                if (phoneError != null) {
-                    Text(text = phoneError, color = MaterialTheme.colorScheme.error)
-                }
-            }
-        )
+            )
+        }
+
+        OutlinedButton(
+            onClick = onSendOtp,
+            enabled = !isSendingOtp && !isVerifyingOtp && !otpVerified,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(if (isSendingOtp) "Sending code..." else if (otpSent) "Resend code" else "Send verification code")
+        }
 
         OutlinedTextField(
             value = otpCode,
             onValueChange = { input -> 
-                if (input.all { it.isDigit() } && input.length <= 6) {
+                if (input.all { it in '0'..'9' } && input.length <= 6) {
                     onOtpChange(input)
                 }
             },
             label = { Text("6-Digit OTP*") },
-            placeholder = { Text("Enter One-Time Password") },
+            placeholder = { Text(if (otpSent) "Enter SMS code" else "Request a code first") },
             isError = otpError != null,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                 keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
@@ -355,15 +484,32 @@ fun MobileLoginStep(
                 .padding(vertical = 4.dp)
                 .testTag("onboarding_otp_input"),
             shape = RoundedCornerShape(12.dp),
-            supportingText = {
-                if (otpError != null) {
-                    Text(text = otpError, color = MaterialTheme.colorScheme.error)
-                } else {
-                    Text(text = "💡 Enter any 6 digits (e.g. 123456) to verify & log in successfully", color = Color.Gray, fontSize = 10.sp)
-                }
-            }
+            supportingText = { if (otpError != null) Text(text = otpError, color = MaterialTheme.colorScheme.error) }
         )
+
+        OutlinedButton(
+            onClick = onVerifyOtp,
+            enabled = otpSent && !isSendingOtp && !isVerifyingOtp && !otpVerified,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(if (isVerifyingOtp) "Verifying..." else if (otpVerified) "Number verified" else "Verify code")
+        }
+
+        authMessage?.let { message ->
+            Text(
+                text = message,
+                color = if (authMessageIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Composable

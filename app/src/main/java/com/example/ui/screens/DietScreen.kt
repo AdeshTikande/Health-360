@@ -32,6 +32,7 @@ fun DietScreen(
 ) {
     val mealsList by viewModel.meals.collectAsStateWithLifecycle()
     val isGenerating by viewModel.isGeneratingDiet.collectAsStateWithLifecycle()
+    val dietPlanMessage by viewModel.dietPlanMessage.collectAsStateWithLifecycle()
     val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
     
     val currentSelectedDate by viewModel.selectedDate.collectAsStateWithLifecycle()
@@ -209,6 +210,16 @@ fun DietScreen(
 
         // Generate Plan section
         item {
+            dietPlanMessage?.let { message ->
+                Text(
+                    text = message,
+                    color = if (message.startsWith("AI-generated")) HealthGreen else MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("diet_generation_status")
+                )
+            }
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),

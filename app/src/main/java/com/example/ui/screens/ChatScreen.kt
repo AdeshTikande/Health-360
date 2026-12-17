@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -251,6 +252,18 @@ fun ChatScreen(
                         value = inputMessage,
                         onValueChange = { inputMessage = it },
                         placeholder = { Text("Ask your health coach...") },
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            imeAction = ImeAction.Send
+                        ),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                            onSend = {
+                                if (inputMessage.isNotBlank() && !isThinking) {
+                                    val txt = inputMessage
+                                    inputMessage = ""
+                                    viewModel.sendUserChatMessage(txt)
+                                }
+                            }
+                        ),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("chatbot_input_field"),
@@ -272,7 +285,11 @@ fun ChatScreen(
                             .clip(CircleShape)
                             .background(PrimaryBlue)
                             .testTag("chatbot_send_button"),
-                        colors = IconButtonDefaults.iconButtonColors(contentColor = Color.White)
+                        enabled = inputMessage.isNotBlank() && !isThinking,
+                        colors = IconButtonDefaults.iconButtonColors(
+                            contentColor = Color.White,
+                            disabledContentColor = Color.White.copy(alpha = 0.6f)
+                        )
                     ) {
                         Icon(imageVector = Icons.Default.Send, contentDescription = "Send Message")
                     }
