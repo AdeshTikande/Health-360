@@ -294,9 +294,7 @@ class HealthViewModel(private val application: Application) : AndroidViewModel(a
                     Pair(it.sender, it.message)
                 }
                 repository.insertChatMessage(ChatMessage(sender = "user", message = messageText))
-                val profile = repository.getUserProfileDirect()
-                
-                val response = GeminiService.getHealthAdvice(messageText, currentHistory, profile)
+                val response = GrokChatService.getHealthAdvice(messageText, currentHistory)
                 
                 // Save AI response
                 val aiMsg = ChatMessage(sender = "ai", message = response)
@@ -305,7 +303,7 @@ class HealthViewModel(private val application: Application) : AndroidViewModel(a
             } catch (e: Exception) {
                 val errorMsg = ChatMessage(
                     sender = "ai",
-                    message = "I couldn't get a reply: ${e.localizedMessage ?: "Check your connection and Firebase AI setup."}"
+                    message = "I couldn't get a reply: ${e.localizedMessage ?: "Check your connection and Grok setup."}"
                 )
                 repository.insertChatMessage(errorMsg)
             } finally {
