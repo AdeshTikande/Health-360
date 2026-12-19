@@ -4,7 +4,6 @@ import android.util.Log
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.GenerativeBackend
-import com.google.firebase.ai.type.content
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
@@ -29,41 +28,6 @@ object GeminiService {
         .add(KotlinJsonAdapterFactory())
         .build()
         .adapter(GeminiDietResponse::class.java)
-
-    /** Sends a health question through Firebase AI Logic with the user's recent chat history. */
-    suspend fun getHealthAdvice(
-        userMessage: String,
-        history: List<Pair<String, String>>,
-        profile: UserProfile?
-    ): String = withContext(Dispatchers.IO) {
-        val profileContext = if (profile != null) {
-            "User Profile context: Name: ${profile.name}, Age: ${profile.age}, Height: ${profile.heightCm} cm, Weight: ${profile.weightKg} kg (BMI: %.1f, Category: ${profile.bmiCategory}), Health Goal: ${profile.goal}, Activity Level: ${profile.activityLevel}."
-                .format(profile.bmi)
-        } else {
-            "User Profile: None set (default/anonymous user)."
-        }
-
-        val systemPrompt = """
-            You are 'Health360 AI Coach', a professional, encouraging personal wellness helper.
-            $profileContext
-
-            Give practical, scientifically grounded guidance on diet, exercise, sleep, and wellness.
-            Tailor recommendations to the profile and Indian food preferences.
-            Do not diagnose diseases or replace a healthcare professional.
-            Keep answers concise, motivating, and structured.
-        """.trimIndent()
-
-        val model = Firebase.ai(backend = GenerativeBackend.googleAI())
-            .generativeModel(
-                modelName = MODEL_NAME,
-                systemInstruction = content { text(systemPrompt) }
-            )
-        val chatHistory = history.takeLast(10).map { (sender, message) ->
-            content(if (sender == "user") "user" else "model") { text(message) }
-        }
-        val response = model.startChat(history = chatHistory).sendMessage(userMessage)
-        response.text ?: throw IllegalStateException("The AI returned an empty response.")
-    }
 
     /** Generates and validates a five-meal Indian vegetarian plan with Firebase AI Logic. */
     suspend fun generateIndianDietPlan(

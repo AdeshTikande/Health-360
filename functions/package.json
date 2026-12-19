@@ -1,0 +1,14 @@
+{
+  "name": "health360-functions",
+  "description": "Health360 Firebase Cloud Functions",
+  "private": true,
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "firebase-functions": "^7.4.1"
+  }
+}
